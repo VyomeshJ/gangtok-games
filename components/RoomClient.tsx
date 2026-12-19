@@ -23,7 +23,10 @@ import {
   type Guest,
 } from '@/lib/game'
 import { formNames, Names } from './Home'
-import { Lobby, Manage, ScoreStrip, Ready, Rules, Results } from './Shared'
+import { ExtraGame } from './Extras'
+import { catalogue } from '@/lib/collection'
+import { styleName } from './Picker'
+import { Lobby, LeaveGame, Manage, ScoreStrip, Ready, Rules, Results } from './Shared'
 import { Hunt, Review, Timer } from './Hunt'
 import { Mystery, Performance, Wave } from './Play'
 
@@ -135,7 +138,8 @@ export function RoomClient({ code }: { code: string }) {
   }, [code, sync, connected, pending])
   const v = room && !('guest' in room) ? room : undefined
   const deadline =
-    v?.paused === null && (v.phase === 'hunt' || (v.game === 2 && v.phase === 'clock' && !v.second))
+    v?.paused === null &&
+    (v.phase === 'hunt' || v.phase === 'study' || (v.game === 2 && v.phase === 'clock' && !v.second))
       ? v.deadline
       : null
   useEffect(() => {
@@ -287,13 +291,19 @@ export function RoomClient({ code }: { code: string }) {
                 </button>
               )}
             </section>
+          ) : v.phase === 'choose' ? (
+            <>
+              {' '}
+              <h1>What’s next?</h1>
+              <Results {...props} />
+            </>
           ) : v.phase === 'lobby' ? (
             <Lobby {...props} />
           ) : (
             <>
               <div className="row">
                 <span className="eyebrow">
-                  {v.game > 3 ? 'Bonus ' + (v.game - 3) : 'Game ' + v.game + ' of 3'}
+                  {v.phase === 'finish' ? 'Session complete' : v.game ? styleName(v.game) : 'Games'}
                 </span>
                 <b className="who">
                   {deviceName(v, v.me)}
@@ -301,7 +311,9 @@ export function RoomClient({ code }: { code: string }) {
                 </b>
               </div>
               <h1>{v.phase === 'finish' ? 'Final scores' : games[v.game]}</h1>
-              {!['result', 'finish', 'rules', 'hunt'].includes(v.phase) && <ScoreStrip v={v} />}
+              {v.game !== 0 &&
+                catalogue[v.game].kind === 'Teams' &&
+                !['result', 'finish', 'rules', 'hunt'].includes(v.phase) && <ScoreStrip v={v} />}
               {v.deadline && <Timer v={v} offset={offset} />}
               {v.phase === 'rules' ? (
                 <>
@@ -309,6 +321,7 @@ export function RoomClient({ code }: { code: string }) {
                     <Rules v={v} />
                   </section>
                   <Ready {...props} />
+                  {host && <LeaveGame {...props} />}
                 </>
               ) : v.phase === 'result' || v.phase === 'finish' ? (
                 <Results {...props} />
@@ -316,6 +329,8 @@ export function RoomClient({ code }: { code: string }) {
                 <Hunt {...props} />
               ) : v.phase === 'review' ? (
                 <Review {...props} />
+              ) : v.game >= 6 ? (
+                <ExtraGame {...props} offset={offset} key={v.epoch} />
               ) : v.game === 3 ? (
                 <Mystery {...props} />
               ) : v.game === 5 ? (
@@ -326,7 +341,7 @@ export function RoomClient({ code }: { code: string }) {
             </>
           )}
         </fieldset>
-        {!panel && v.phase !== 'lobby' && (
+        {!panel && v.phase !== 'lobby' && v.game !== 0 && (
           <div className="row bottom-bar">
             <button className="text-button" onClick={() => open('rules')}>
               <BookOpen /> Rules

@@ -1,6 +1,12 @@
+import { ensure, GameError, clean, shuffle, transition } from './common'
+export { ensure, GameError } from './common'
+import { startExtra, extraView, extraAction, type ExtraState } from './extra'
+import { library } from '../lib/collection'
 import { randomInt, randomUUID } from 'node:crypto'
 import {
   alphabet,
+  gamePoints,
+  type Playable,
   devices,
   nameOf,
   roles,
@@ -18,53 +24,17 @@ import {
 } from '../lib/game'
 import { questions, decks, locks, clues } from './content'
 
-export class GameError extends Error {
-  constructor(
-    message: string,
-    public status = 400,
-  ) {
-    super(message)
-  }
-}
-export function ensure(
-  value: unknown,
-  message = 'That step has changed. Check your screen and try again.',
-  status = 409,
-): asserts value {
-  if (!value) throw new GameError(message, status)
-}
-function clean(value: unknown, max = 28) {
-  ensure(
-    typeof value === 'string' && !/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(value),
-    'Enter plain text.',
-    400,
-  )
-  const text = value.normalize('NFC').trim().replace(/\s+/gu, ' ')
-  ensure(
-    text && [...text].length <= max && /[\p{L}\p{N}]/u.test(text),
-    `Use 1–${max} characters with a letter or number.`,
-    400,
-  )
-  return text
-}
 export type Private = {
   users: Record<string, string>
   requests: { uid: string; label: string; pin: string; until: number }[]
   finds: Lists
   picks: Partial<Record<Slot, number>>
-  bags: Partial<Record<Category, string[]>>
+  bags: Partial<Record<Category, string[]>> & { extra?: ExtraState }
   prompt?: string
 }
 export type Room = { s: PublicState; p: Private }
 export type Presence = Record<string, number>
 export const code = () => Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('')
-function shuffle<T>(a: T[]) {
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = randomInt(i + 1)
-    ;[a[i], a[j]] = [a[j], a[i]]
-  }
-  return a
-}
 const empty = (): Lists => ({ Pine: [], Ember: [] })
 function initial(code: string, mode: 2 | 4, host: string): PublicState {
   return {
@@ -93,16 +63,29 @@ function initial(code: string, mode: 2 | 4, host: string): PublicState {
     wrong: false,
     matches: [],
     done: [],
-    omitted: [],
+    lineup: [],
+    completed: {},
     seenResult: [],
   }
 }
 function secrets(): Private {
   return { users: {}, requests: [], finds: empty(), picks: {}, bags: {} }
 }
+function parseLineup(list: unknown): Playable[] {
+  ensure(
+    Array.isArray(list) &&
+      list.length > 0 &&
+      list.length <= library.length &&
+      new Set(list).size === list.length &&
+      list.every((g) => library.includes(g)),
+    'Pick one or more different games.',
+  )
+  return [...list]
+}
 export function create(uid: string, a: Payload, roomCode = code()): Room {
   ensure(a.mode === 2 || a.mode === 4, 'Choose two or four phones.')
   const r = { s: initial(roomCode, a.mode, ''), p: secrets() }
+  if (a.games !== undefined) r.s.lineup = parseLineup(a.games)
   join(r, uid, a)
   r.s.host = r.p.users[uid]
   return r
@@ -124,12 +107,6 @@ function join({ s, p }: Room, uid: string, a: Payload) {
   for (const [i, name] of names.entries()) s.people[open[i]] = { name, device }
   p.users[uid] = device
 }
-function transition(s: PublicState, phase: Phase, deadline: number | null = null) {
-  s.phase = phase
-  s.epoch = randomUUID()
-  s.deadline = deadline
-  s.paused = null
-}
 function review({ s, p }: Room, at: number) {
   s.lists = structuredClone(p.finds)
   s.locked = ['Pine', 'Ember']
@@ -138,6 +115,10 @@ function review({ s, p }: Room, at: number) {
 export function reconcile(r: Room, now: number) {
   const s = r.s
   if (s.paused !== null || !s.deadline || now < s.deadline) return false
+  if (s.phase === 'study') {
+    transition(s, 'recall')
+    return true
+  }
   if (s.phase === 'hunt') {
     review(r, s.deadline)
     return true
@@ -151,6 +132,11 @@ export function reconcile(r: Room, now: number) {
 }
 function rules(r: Room, g: Game) {
   const { s, p } = r
+  // Keep the last completed score if a replay is abandoned.
+  s.completed ??= {}
+  for (const id of s.done)
+    if (id && !s.completed[id])
+      s.completed[id] = { Pine: gamePoints(s, id, 'Pine'), Ember: gamePoints(s, id, 'Ember') }
   s.game = g
   s.turn = 0
   s.ready = []
@@ -158,8 +144,13 @@ function rules(r: Room, g: Game) {
   s.skipped = false
   s.second = false
   s.seenResult = []
-  s.done = s.done.filter((v) => v !== g)
-  s.omitted = s.omitted.filter((v) => v !== g)
+  s.extraScore = undefined
+  p.bags.extra = undefined
+  p.picks = {}
+  s.hint = undefined
+  s.solution = undefined
+  s.wrong = false
+  s.read = []
   if (g === 1) {
     s.lists = undefined
     s.counts = { Pine: 0, Ember: 0 }
@@ -202,6 +193,9 @@ function startTurn(r: Room) {
   transition(s, s.game === 5 ? 'picks' : 'prepare')
 }
 function result(s: PublicState) {
+  ensure(s.game)
+  s.completed ??= {}
+  s.completed[s.game] = { Pine: gamePoints(s, s.game, 'Pine'), Ember: gamePoints(s, s.game, 'Ember') }
   if (!s.done.includes(s.game)) s.done.push(s.game)
   transition(s, 'result')
 }
@@ -270,6 +264,8 @@ export function snapshot(
       v.nextPicker = mine.find((k) => p.picks[k] === undefined)
     }
   }
+  v.lineup ??= []
+  if (s.game >= 6 && p.bags.extra) extraView(r, v, peek && s.paused === null)
   return v
 }
 export function act(r: Room, uid: string, seen: Presence, now: number, op: string, a: Payload) {
@@ -359,7 +355,29 @@ export function act(r: Room, uid: string, seen: Presence, now: number, op: strin
       devices(s).length === s.mode && devices(s).every((d) => s.ready.includes(d)),
       'Wait for every phone to be ready.',
     )
+  const advance = () => {
+    const g = s.lineup?.shift()
+    ensure(g, 'Choose a game first.')
+    rules(r, g)
+  }
+  if (s.game >= 6 && p.bags.extra && !['result', 'finish'].includes(s.phase)) {
+    if (extraAction(r, mine, me === s.host, now, op, a, () => result(s))) return
+  }
   switch (op) {
+    case 'plan':
+      host()
+      phase('lobby', 'result', 'choose', 'finish')
+      s.lineup = parseLineup(a.games)
+      if (s.phase !== 'lobby') advance()
+      return
+    case 'leaveGame':
+      host()
+      confirmed()
+      ensure(s.game && !['result', 'finish'].includes(s.phase))
+      rules(r, s.game)
+      s.game = 0
+      transition(s, 'choose')
+      return
     case 'ready':
       phase('rules', 'lobby')
       setReady()
@@ -392,7 +410,7 @@ export function act(r: Room, uid: string, seen: Presence, now: number, op: strin
       host()
       phase('lobby')
       allReady()
-      rules(r, 1)
+      advance()
       return
     case 'category':
       host()
@@ -408,6 +426,7 @@ export function act(r: Room, uid: string, seen: Presence, now: number, op: strin
       allReady()
       if (s.game === 1) transition(s, 'hunt', now + 600000)
       else if (s.game === 3) transition(s, 'cards')
+      else if (s.game >= 6) startExtra(r, now)
       else startTurn(r)
       return
     case 'find':
@@ -604,10 +623,9 @@ export function act(r: Room, uid: string, seen: Presence, now: number, op: strin
       return
     case 'next':
       host()
-      phase('turnResult', 'pickResult', 'solved', 'result')
-      if (s.phase === 'result') {
-        ensure(s.game === 1 || s.game === 2)
-        rules(r, s.game === 1 ? 2 : 3)
+      phase('turnResult', 'pickResult', 'solved', 'result', 'choose')
+      if (s.phase === 'result' || s.phase === 'choose') {
+        advance()
       } else if (s.phase === 'solved') {
         if (s.lock === 2) result(s)
         else {
@@ -630,24 +648,11 @@ export function act(r: Room, uid: string, seen: Presence, now: number, op: strin
         }
       }
       return
-    case 'bonus':
-    case 'skipGame':
-      host()
-      phase('result')
-      ensure(
-        s.done.includes(3) &&
-          (a.game === 4 || a.game === 5) &&
-          !s.done.includes(a.game) &&
-          !s.omitted.includes(a.game),
-      )
-      if (op === 'skipGame') s.omitted.push(a.game)
-      else rules(r, a.game)
-      return
     case 'finish':
       host()
-      phase('result')
-      ensure(s.done.includes(3))
+      phase('result', 'choose')
       confirmed()
+      s.lineup = []
       transition(s, 'finish')
       return
     default:

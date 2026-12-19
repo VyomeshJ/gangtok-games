@@ -1,3 +1,5 @@
+import { cases } from '../server/extraContent'
+import { games, type Playable } from '../lib/game'
 import { expect, test, type Page, type Browser } from '@playwright/test'
 const button = (p: Page, name: string | RegExp) =>
   p.getByRole('button', { name, exact: typeof name === 'string' })
@@ -49,6 +51,12 @@ async function room(browser: Browser, n: 2 | 4) {
   await Promise.all(pages.map(fits))
   return pages
 }
+async function selectGames(p: Page, list: Playable[]) {
+  await tap(p, 'Choose games')
+  for (const game of list) await tap(p, games[game])
+  await tap(p, 'Save selection')
+  await expect(button(p, 'Change games')).toBeVisible()
+}
 async function ready(ps: Page[], lobby = false) {
   await Promise.all(ps.map((p) => tap(p, /^(We’re ready|Ready)$/)))
   await tap(ps[0], lobby ? 'Begin session' : 'Start game')
@@ -80,6 +88,7 @@ test('four phones share team evidence, cap concurrent edits and recover a missin
     const roster = ['P1', 'P2', 'E1', 'E2'].map((k) => people[k].name)
     await Promise.all(ps.map((p) => expect(p.locator('.seat b')).toHaveText(roster)))
   }
+  await selectGames(h, [1])
   await ready(ps, true)
   await ready(ps)
   await Promise.all(ps.map((p) => visible(p, 'Hunt together')))
@@ -130,6 +139,7 @@ test('two shared phones complete the five games with live results, gallery retur
 }) => {
   const ps = await room(browser, 2),
     [h, e] = ps
+  await selectGames(h, [1, 2, 3, 4, 5])
   await ready(ps, true)
   await ready(ps)
   await find(h, /mountain shape/, 'peak on a menu')
@@ -167,7 +177,7 @@ test('two shared phones complete the five games with live results, gallery retur
     }
     await tap(h, i < 7 ? 'Next turn' : 'See results')
   }
-  await visible(e, 'Pine wins!')
+  await visible(e, 'Pine leads')
   await expect(h.locator('tr.total')).toContainText('1613')
   await tap(h, /Next · The Lost/)
   await ready(ps)
@@ -195,7 +205,7 @@ test('two shared phones complete the five games with live results, gallery retur
     await tap(h, lock < 2 ? 'Next lock' : 'Open display case')
   }
   await visible(e, 'You found the pin!')
-  await tap(h, 'Play Silent Cinema')
+  await tap(h, 'Next · Silent Cinema')
   await ready(ps)
   for (let i = 0; i < 8; i++) {
     const actor = ps[i % 2],
@@ -219,7 +229,7 @@ test('two shared phones complete the five games with live results, gallery retur
     await expect(h.getByText(secret, { exact: true })).toBeVisible()
     await tap(h, i < 7 ? 'Next turn' : 'See results')
   }
-  await tap(h, 'Play Same Wavelength')
+  await tap(h, 'Next · Same Wavelength')
   await ready(ps)
   for (let i = 0; i < 8; i++) {
     await Promise.all(
@@ -242,9 +252,186 @@ test('two shared phones complete the five games with live results, gallery retur
   await tap(h, 'Finish')
   await visible(e, 'Final scores')
   await expect(e.locator('tr.total').first()).toContainText('1613')
+  await expect(e.locator('tr.total').last()).toContainText('Including bonuses')
   await expect(e.locator('tr.total').last()).toContainText('3229')
   await fits(e)
   await tap(h, /New session/)
   await visible(e, '4 / 4 players')
+  await Promise.all(ps.map((p) => p.close()))
+})
+
+test('browse, filter, remove and reorder before creating a room', async ({ browser }) => {
+  const p = await phone(browser)
+  await p.goto('/')
+  await tap(p, 'Browse all 10 games')
+  await expect(p.locator('.game-card')).toHaveCount(10)
+  await tap(p, 'Mysteries')
+  await expect(p.locator('.game-card')).toHaveCount(3)
+  await tap(p, games[6])
+  await tap(p, games[7])
+  await tap(p, games[6])
+  await tap(p, '≤5 min')
+  await tap(p, games[10])
+  await expect(p.locator('.checkout')).toContainText('2 selected · ~10 min')
+  await fits(p)
+  await tap(p, 'Continue to room')
+  await p.getByLabel('Your name').fill('Kim')
+  await tap(p, 'Create room')
+  await expect(p.locator('.plan-list span')).toHaveText([games[7], games[10]])
+  await p.reload()
+  await expect(p.locator('.plan-list span')).toHaveText([games[7], games[10]])
+  await p.close()
+})
+
+test('shared phones solve the café cases, draw all four stories and make private orders', async ({
+  browser,
+}) => {
+  const ps = await room(browser, 2),
+    [h, e] = ps
+  await selectGames(h, [6, 9, 10])
+  await ready(ps, true)
+  await ready(ps)
+  for (let i = 0; i < 4; i++) {
+    await Promise.all(
+      ps.map(async (p) => {
+        await expect(p.locator('.testimony')).toHaveCount(1)
+        await tap(p, /read the clue/)
+        await expect(p.locator('.testimony')).toHaveCount(2)
+        await tap(p, /read the clue/)
+        await expect(p.locator('.testimony')).toHaveCount(4)
+      }),
+    )
+    const lead = ps[i % 2]
+    const title = await lead.locator('.case-file h2').innerText()
+    const file = cases.find((c) => c.title === title)!
+    await expect(ps[(i + 1) % 2].locator('.answers button:enabled')).toHaveCount(0)
+    await tap(lead, file.suspects[file.answer])
+    await visible(h, 'Case closed')
+    await tap(h, i === 3 ? 'See results' : 'Next case')
+  }
+  await visible(e, 'Four cases closed!')
+  await expect(h.locator('tr.total')).toHaveCount(0)
+  await tap(h, 'Next · Doodle Relay')
+  await ready(ps)
+  for (let i = 0; i < 4; i++) {
+    await Promise.all(
+      ps.map(async (p, j) => {
+        for (let k = 0; k < 2; k++) {
+          await tap(p, 'Open my turn')
+          if (i % 2 === 0) {
+            const pad = p.locator('.pad svg.sketch')
+            await expect(pad).toBeVisible()
+            await tap(p, 'Blue pen')
+            await pad.tap({ position: { x: 80, y: 70 } })
+            await expect(pad.locator('polyline')).toHaveCount(1)
+            await tap(p, 'Undo stroke')
+            await pad.scrollIntoViewIfNeeded()
+            const rect = (await pad.boundingBox())!
+            await p.mouse.move(rect.x + 40, rect.y + 40)
+            await p.mouse.down()
+            await p.mouse.move(rect.x + 130, rect.y + 80, { steps: 12 })
+            await p.mouse.up()
+            await expect(pad.locator('polyline')).toHaveCount(1)
+            await fits(p)
+            await tap(p, 'Pass drawing')
+          } else {
+            await expect(p.locator('svg.sketch polyline')).toHaveCount(1)
+            await p.getByLabel('What do you see?').fill('Flower ' + i + j + k)
+            await tap(p, 'Pass guess')
+          }
+          if (k === 0) {
+            await expect(button(p, 'Open my turn')).toBeVisible()
+            await expect(p.locator('svg.sketch')).toHaveCount(0)
+            await expect(p.getByLabel('What do you see?')).toHaveCount(0)
+          }
+        }
+      }),
+    )
+  }
+  await expect(e.locator('.story-step')).toHaveCount(4)
+  await h.reload()
+  for (let i = 0; i < 4; i++) {
+    await tap(h, 'Story ' + (i + 1))
+    await expect(h.locator('.story-step polyline')).toHaveCount(2)
+    await expect(h.locator('.story-step h3')).toHaveCount(2)
+  }
+  await tap(h, 'Next · Momo Rush')
+  await ready(ps)
+  for (let i = 0; i < 4; i++) {
+    await Promise.all(
+      ps.map(async (p) => {
+        for (let k = 0; k < 2; k++) {
+          await tap(p, 'Show menu')
+          await tap(p, /Tea.*Always enough/)
+          if (!k) {
+            await expect(button(p, 'Show menu')).toBeVisible()
+            await expect(p.locator('.dish')).toHaveCount(0)
+          }
+        }
+        await visible(p, 'Orders are in!')
+      }),
+    )
+    await tap(h, i === 3 ? 'See results' : 'Next menu')
+  }
+  await tap(h, 'Finish')
+  await visible(e, 'Final scores')
+  await expect(e.locator('tr.total')).toContainText('88')
+  await visible(e, 'Shared win!')
+  await Promise.all(ps.map((p) => p.close()))
+})
+
+test('four separate phones can switch games, follow the map and finish a memory game', async ({
+  browser,
+}) => {
+  const ps = await room(browser, 4),
+    h = ps[0]
+  await selectGames(h, [4])
+  await ready(ps, true)
+  await tap(h, 'Leave game & choose another')
+  await tap(h, 'Choose games')
+  await tap(h, games[7])
+  await tap(h, games[8])
+  await tap(h, 'Play selection')
+  await Promise.all(ps.map((p) => visible(p, games[7])))
+  await ready(ps)
+  const leaders = new Set<number>()
+  for (let i = 0; i < 4; i++) {
+    await Promise.all(ps.map((p) => visible(p, 'Stop ' + (i + 1) + ' of 4')))
+    await tap(h, 'Get a hint')
+    const hint = await h.getByText(/^Try the /).innerText()
+    const name = hint.match(/^Try the (\w+)/)![1]
+    const leadersNow = await Promise.all(ps.map((p) => button(p, name).isEnabled()))
+    expect(leadersNow.filter(Boolean)).toHaveLength(1)
+    leaders.add(leadersNow.indexOf(true))
+    await tap(ps[leadersNow.indexOf(true)], name)
+  }
+  expect(leaders.size).toBe(4)
+  await visible(h, 'Unscramble the stamps')
+  const sort = (s: string) => [...s].sort().join('')
+  const letters = sort((await h.locator('.stamps span').allTextContents()).join(''))
+  const word = (await h.locator('button.option').allTextContents()).find((s) => sort(s) === letters)!
+  await tap(h, word)
+  await tap(h, 'See results')
+  await tap(h, 'Next · Suitcase Shuffle')
+  await ready(ps)
+  for (let i = 0; i < 4; i++) {
+    await Promise.all(ps.map((p) => visible(p, 'Memorise')))
+    const tray = await h.locator('.suitcase .tile').allTextContents()
+    expect(tray).toHaveLength(6 + Math.floor(i / 2))
+    await Promise.all(
+      ps.map((p) => expect(p.getByText('Which item went missing?')).toBeVisible({ timeout: 18000 })),
+    )
+    const remaining = await h.locator('.suitcase .tile').allTextContents()
+    const missing = tray.find((s) => !remaining.includes(s))!
+    const reps = await Promise.all(ps.map((p) => button(p, missing).isEnabled()))
+    expect(reps.filter(Boolean)).toHaveLength(2)
+    await Promise.all(ps.filter((_, j) => reps[j]).map((p) => tap(p, missing)))
+    await Promise.all(ps.map((p) => visible(p, missing + ' disappeared!')))
+    await fits(h)
+    await tap(h, i === 3 ? 'See results' : 'Open next suitcase')
+  }
+  await tap(h, 'Finish')
+  await visible(ps[2], 'Final scores')
+  await expect(ps[2].locator('tr.total')).toContainText('44')
   await Promise.all(ps.map((p) => p.close()))
 })

@@ -13,15 +13,17 @@ export function Timer({ v, offset }: { v: View; offset: RefObject<number> }) {
   }, [offset])
   const sec = Math.max(0, Math.ceil((v.deadline! - now) / 1000))
   const label =
-    v.phase === 'review'
-      ? 'Review guide'
-      : v.phase === 'hunt'
-        ? 'Hunt together'
-        : v.game === 4
-          ? 'Act it out'
-          : v.second
-            ? 'Zoom out now'
-            : 'Close-up'
+    v.phase === 'study'
+      ? 'Memorise'
+      : v.phase === 'review'
+        ? 'Review guide'
+        : v.phase === 'hunt'
+          ? 'Hunt together'
+          : v.game === 4
+            ? 'Act it out'
+            : v.second
+              ? 'Zoom out now'
+              : 'Close-up'
   return (
     <div className={'timer ' + (v.second || sec <= 5 ? 'urgent' : '')}>
       <Clock />

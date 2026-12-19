@@ -1,3 +1,4 @@
+import type { ExtraView } from './collection'
 export const slots = ['P1', 'P2', 'E1', 'E2'] as const
 export type Slot = (typeof slots)[number]
 export type Team = 'Pine' | 'Ember'
@@ -18,6 +19,11 @@ export const games = [
   'The Lost Red Panda',
   'Silent Cinema',
   'Same Wavelength',
+  'Café Detectives',
+  'The Secret Trail',
+  'Suitcase Shuffle',
+  'Doodle Relay',
+  'Momo Rush',
 ]
 export const themes = [
   'Food or drink',
@@ -39,6 +45,18 @@ export function huntScore(lists: Lists) {
 }
 export type Phase =
   | 'lobby'
+  | 'choose'
+  | 'caseCards'
+  | 'deduce'
+  | 'caseClosed'
+  | 'trail'
+  | 'decode'
+  | 'destination'
+  | 'study'
+  | 'recall'
+  | 'relay'
+  | 'order'
+  | 'roundReveal'
   | 'rules'
   | 'hunt'
   | 'review'
@@ -52,7 +70,8 @@ export type Phase =
   | 'pickResult'
   | 'result'
   | 'finish'
-export type Game = 0 | 1 | 2 | 3 | 4 | 5
+export type Game = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+export type Playable = Exclude<Game, 0>
 export type Player = { name: string; device: string }
 export type Category = 'Everyday' | 'Bollywood'
 export type Turn = { points: number; prompt?: string; log: string[] }
@@ -86,10 +105,13 @@ export type PublicState = {
   solution?: string
   matches: Match[]
   done: Game[]
-  omitted: Game[]
+  lineup: Playable[]
+  completed?: Partial<Record<Playable, Tally>>
+  extraScore?: Tally
   seenResult: string[]
 }
 export type View = PublicState & {
+  extra?: ExtraView
   me: string
   rev: number
   now: number
@@ -122,11 +144,25 @@ export const deviceName = (s: PublicState, d: string) =>
     .map((k) => nameOf(s, k))
     .join(' & ')
 export const score = (s: PublicState, t: Team) => {
-  const hunt = s.lists ? huntScore(s.lists)[t] : 0
-  const sum = (turns: Turn[]) =>
-    turns.reduce((n, r, i) => n + (team(roles(i).actor) === t ? r.points : 0), 0)
-  const zoom = sum(s.zoom),
-    cinema = sum(s.cinema),
-    wave = s.matches.reduce((n, m) => n + m.points[t], 0)
-  return { hunt, zoom, core: hunt + zoom, cinema, wave, total: hunt + zoom + cinema + wave }
+  const hunt = gamePoints(s, 1, t),
+    zoom = gamePoints(s, 2, t),
+    cinema = gamePoints(s, 4, t),
+    wave = gamePoints(s, 5, t)
+  const extra = s.extraScore?.[t] ?? 0
+  const total = s.done.reduce<number>((n, g) => n + (g ? savedPoints(s, g, t) : 0), 0)
+  return { hunt, zoom, core: hunt + zoom, cinema, wave, extra, total }
+}
+
+export function gamePoints(s: PublicState, g: Playable, t: Team) {
+  if (g === 1) return s.lists ? huntScore(s.lists)[t] : 0
+  if (g === 2 || g === 4)
+    return (g === 2 ? s.zoom : s.cinema).reduce(
+      (n, r, i) => n + (team(roles(i).actor) === t ? r.points : 0),
+      0,
+    )
+  if (g === 5) return s.matches.reduce((n, m) => n + m.points[t], 0)
+  return g === 8 || g === 10 ? (s.extraScore?.[t] ?? 0) : 0
+}
+export function savedPoints(s: PublicState, g: Playable, t: Team) {
+  return s.completed?.[g]?.[t] ?? gamePoints(s, g, t)
 }

@@ -75,6 +75,7 @@ test('direct requests cannot escape a room, switch roles or expose secrets', asy
   expect((await api.schema('gangtok').from('secrets').select('*')).error).toBeTruthy()
   const who = (k: string) => (k === 'P1' ? 0 : joins.findIndex((j) => j.mine[0] === k) + 1)
   for (let i = 0; i < 4; i++) await run(i, 'ready')
+  await run(0, 'plan', { games: [1, 2, 3, 4, 5] })
   await run(0, 'begin')
   await ready()
   const find = (id: number) => ({
@@ -125,7 +126,7 @@ test('direct requests cannot escape a room, switch roles or expose secrets', asy
     await run(0, 'reveal', { confirm: true })
     await run(0, 'next')
   }
-  await run(0, 'bonus', { game: 4 })
+  await run(0, 'next')
   await run(0, 'category', { category: 'Bollywood' })
   await ready()
   const title = (await run(0, 'peek')).prompt!
@@ -139,7 +140,7 @@ test('direct requests cannot escape a room, switch roles or expose secrets', asy
     await run(who(role.ref), 'score', { points: 2, confirm: true })
     await run(0, 'next')
   }
-  await run(0, 'bonus', { game: 5 })
+  await run(0, 'next')
   await ready()
   await run(who('E1'), 'pick', { slot: 'E1', choice: 2 })
   expect((await raw(who('E1'), 'pick', { slot: 'E1', choice: 0 })).status()).toBe(409)
@@ -152,4 +153,37 @@ test('direct requests cannot escape a room, switch roles or expose secrets', asy
   }
   for (const slot of ['P1', 'P2', 'E2']) await run(who(slot), 'pick', { slot, choice: 1 })
   expect((await run(0, 'sync')).matches[0].points).toEqual({ Pine: 1, Ember: 0 })
+  await run(0, 'leaveGame', { confirm: true })
+  await run(0, 'plan', { games: [9] })
+  await ready()
+  const phrase = (await run(0, 'peek')).extra!.input!
+  expect(typeof phrase).toBe('string')
+  for (let i = 0; i < 4; i++) {
+    expect((await run(i, 'sync')).extra).not.toHaveProperty('input')
+    if (i !== 0) expect((await run(i, 'peek', { slot: 'P1' })).extra!.input).not.toEqual(phrase)
+  }
+  expect((await raw(who('E1'), 'passSketch', { slot: 'P1', value: ['0aabb'] })).status()).toBe(409)
+  const line = ['10aaa4444']
+  await run(0, 'passSketch', { slot: 'P1', value: line })
+  for (let i = 0; i < 4; i++) {
+    expect(JSON.stringify(await run(i, 'peek'))).not.toContain(line[0])
+  }
+  for (const k of ['P2', 'E1', 'E2']) await run(who(k), 'passSketch', { slot: k, value: ['02222'] })
+  for (let i = 0; i < 4; i++) {
+    const state = await run(i, 'peek')
+    expect(state.extra!.input).toEqual(i === who('E1') ? line : ['02222'])
+    expect(state.extra).not.toHaveProperty('album')
+    expect(JSON.stringify(state)).not.toContain(phrase)
+  }
+  expect(await (await raw(4, 'peek')).json()).not.toHaveProperty('extra')
+  await run(0, 'leaveGame', { confirm: true })
+  await run(0, 'plan', { games: [10] })
+  await ready()
+  await run(who('E2'), 'commitChoice', { slot: 'E2', choice: 1 })
+  for (let i = 0; i < 4; i++) {
+    const state = await run(i, 'peek')
+    expect(state.lockedCount).toBe(1)
+    expect(state.extra).toEqual({})
+    expect(state).not.toHaveProperty('picks')
+  }
 })

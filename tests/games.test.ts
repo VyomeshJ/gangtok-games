@@ -1,3 +1,6 @@
+import { cases, destinations } from '../server/extraContent'
+import { landmarks } from '../lib/collection'
+import { author } from '../server/extra'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { act, create, reconcile, snapshot, type Presence } from '../server/engine'
@@ -29,12 +32,9 @@ function table(mode: 2 | 4 = 4) {
   const ready = () => users.forEach((id) => doAs(id, 'ready'))
   const view = (id: string, peek = false) => snapshot(r, id, seen, now, 1, peek) as View
   function play(game: Game) {
+    host('plan', { games: [game] })
     ready()
     host('begin')
-    if (game !== 1) {
-      r.s.game = game
-      host('restart', { confirm: true })
-    }
     ready()
     host('start')
   }
@@ -77,6 +77,7 @@ test('two players per shared phone, names normalized, identical name cannot recl
 })
 test('ready gate, locked teams and stale phases', () => {
   const { r, host, ready } = table()
+  host('plan', { games: [1] })
   assert.throws(() => host('begin'), /Wait/)
   ready()
   const epoch = r.s.epoch
@@ -251,4 +252,190 @@ test('host recovery waits a minute and rebind removes old access while preservin
   assert.equal(view('x').me, previous)
   assert.ok('guest' in view('a'))
   assert.throws(() => host('ready'))
+})
+
+test('host picks any subset in order, can switch immediately, guests cannot change the list', () => {
+  const { r, host, doAs, ready, view } = table()
+  const epoch = r.s.epoch
+  assert.throws(() => doAs('c', 'plan', { games: [2] }), /host/)
+  for (const games of [[], [2, 2], [0], ['4'], [8.5], [11]]) assert.throws(() => host('plan', { games }))
+  ready()
+  assert.throws(() => host('begin'), /Choose/)
+  host('plan', { games: [7, 9, 4] })
+  assert.equal(r.s.epoch, epoch)
+  host('begin')
+  assert.deepEqual(view('c').lineup, [9, 4])
+  assert.equal(view('c').game, 7)
+  assert.throws(() => host('leaveGame'), /confirm/)
+  host('leaveGame', { confirm: true })
+  assert.deepEqual(r.s.done, [])
+  host('plan', { games: [5] })
+  assert.equal(r.s.game, 5)
+  ready()
+  host('start')
+  assert.equal(r.s.phase, 'picks')
+})
+test('four cases share one clue each, give a retry and let all four detectives lead', () => {
+  const { r, view, doAs, play, host } = table()
+  play(6)
+  assert.equal(new Set(r.p.bags.extra!.files).size, 4)
+  const users = ['a', 'b', 'c', 'd']
+  for (let i = 0; i < 4; i++) {
+    const file = cases[r.p.bags.extra!.files![i]]
+    assert.equal(view('a').cards!.length, 1)
+    assert.equal(view('a').solution, undefined)
+    for (const u of users) doAs(u, 'testimony', { slot: view(u).mine[0] })
+    assert.equal(view('a').cards!.length, 4)
+    assert.throws(() => doAs(users[(i + 1) % 4], 'solve', { choice: file.answer }))
+    doAs(users[i], 'solve', { choice: (file.answer + 1) % 5 })
+    assert.ok(view('a').wrong)
+    host('tip')
+    assert.equal(view('c').hint, file.hint)
+    doAs(users[i], 'solve', { choice: file.answer })
+    assert.ok(view('a').solution?.includes(file.why))
+    host('continueRound')
+  }
+  assert.deepEqual(r.s.done, [6])
+  host('finish', { confirm: true })
+  assert.equal(r.s.phase, 'finish')
+  assert.equal(score(r.s, 'Pine').total, 0)
+})
+test('trail directions always lead to four distinct cells and a solvable word on shared phones', () => {
+  const { r, view, doAs, play, host, ready } = table(2)
+  play(7)
+  for (let n = 0; n < 25; n++) {
+    const { board, path, destination, choices } = r.p.bags.extra!.route!
+    assert.equal(new Set(path).size, 4)
+    assert.equal(new Set(board).size, 9)
+    assert.equal(view('a').options, undefined)
+    for (let i = 0; i < 4; i++) {
+      const u = i % 2 ? 'b' : 'a'
+      assert.equal(view('a').extra!.stamps!.length, i)
+      assert.equal(view('a').solution, undefined)
+      const stale = r.s.epoch
+      doAs(u, 'solve', { choice: (path[i] + 1) % 9 })
+      host('tip')
+      assert.ok(view('b').hint?.includes(landmarks[board[path[i]]]))
+      doAs(u, 'solve', { choice: path[i] })
+      assert.equal(r.s.wrong, false)
+      assert.equal(r.s.hint, undefined)
+      assert.throws(() => doAs(u, 'solve', { choice: path[i], epoch: stale }))
+    }
+    const letters = view('a')
+      .extra!.stamps!.map((s) => s.letter)
+      .sort()
+      .join('')
+    assert.deepEqual(
+      view('b').options!.filter((x) => [...x].sort().join('') === letters),
+      [destinations[destination][0]],
+    )
+    host('solve', { choice: choices.indexOf(destination) })
+    host('continueRound')
+    assert.equal(view('b').phase, 'result')
+    if (n < 24) {
+      host('plan', { games: [7] })
+      ready()
+      host('start')
+    }
+  }
+  assert.deepEqual(r.s.done, [7])
+})
+test('suitcase hides its original tray at the deadline, rotates representatives and scores privately', () => {
+  const { r, view, doAs, play, host, travel } = table()
+  play(8)
+  for (let i = 0; i < 4; i++) {
+    const { original, missing, choices } = r.p.bags.extra!.tray!
+    assert.equal(original.length, 6 + Math.floor(i / 2))
+    assert.equal(choices.filter((id) => original.includes(id)).length, 1)
+    assert.equal(view('a').extra?.choices, undefined)
+    assert.equal(travel(11000), false)
+    host('pause')
+    assert.equal(view('b').extra?.tray, undefined)
+    assert.equal(travel(20000), false)
+    host('resume')
+    assert.equal(travel(1000), true)
+    assert.equal(r.s.phase, 'recall')
+    assert.ok(!view('a').extra!.tray!.includes(missing))
+    assert.equal(view('d').extra?.reveal, undefined)
+    const [p, e] = i % 2 ? ['c', 'd'] : ['a', 'b']
+    const pick = (u: string, choice: number) =>
+      doAs(u, 'commitChoice', { slot: view(u).mine[0], choice })
+    assert.throws(() => pick(i % 2 ? 'a' : 'c', missing))
+    pick(p, missing)
+    assert.throws(() => pick(p, missing))
+    assert.equal(view(e).lockedCount, 1)
+    assert.equal(view(e).extra?.reveal, undefined)
+    pick(
+      e,
+      choices.find((x) => x !== missing)!,
+    )
+    assert.deepEqual(view('c').extra!.reveal!.points, { Pine: 1, Ember: 0 })
+    host('continueRound')
+  }
+  assert.deepEqual(r.s.completed?.[8], { Pine: 4, Ember: 0 })
+})
+test('private drawing chains rotate across teams, reject malformed drawings and reveal only at the end', () => {
+  for (const mode of [2, 4] as const) {
+    const { r, view, doAs, play } = table(mode)
+    play(9)
+    const people = mode === 2 ? ['a', 'b'] : ['a', 'b', 'c', 'd']
+    const uid = (slot: string) => people.find((u) => view(u).mine.some((k) => k === slot))!
+    const submit = (u: string, value: unknown) =>
+      doAs(u, 'passSketch', { slot: view(u).nextPicker, value })
+    for (const bad of [[], ['4ffff'], ['0ffaa0'], ['0ffab'], ['0<svg>'], ['0' + '1111'.repeat(1600)]]) {
+      assert.throws(() => submit('a', bad))
+    }
+    const album = r.p.bags.extra!.album!
+    assert.equal(new Set(Object.values(album).map((b) => b.seed)).size, 4)
+    for (let i = 0; i < 4; i++) {
+      for (const [j, k] of slots.entries()) {
+        const u = uid(k)
+        assert.equal(view(u).nextPicker, k)
+        assert.equal(view(u).extra?.input, undefined)
+        assert.equal(view(u).extra?.album, undefined)
+        const chain = album[author(k, 4 - i)]
+        assert.deepEqual(view(u, true).extra!.input, i ? chain.steps[i - 1] : chain.seed)
+        submit(u, i % 2 ? 'चित्र ' + j : ['0ff00aa11', '1a0aa'])
+        if (i === 0 && j === 0 && mode === 2) assert.equal(view(u).nextPicker, 'P2')
+      }
+    }
+    assert.equal(r.s.phase, 'result')
+    assert.deepEqual(view('b').extra!.album, album)
+    for (const k of slots) assert.equal(album[k].steps.length, 4)
+  }
+})
+test('café capacity, hidden picks, finish after one, and replay totals survive a cancelled replay', () => {
+  const { r, view, doAs, play, host, ready } = table(2)
+  play(10)
+  const round = (choices: number[]) => {
+    for (const [i, k] of slots.entries()) {
+      const u = i < 2 ? 'a' : 'b'
+      assert.equal(view(u).nextPicker, k)
+      assert.equal(view('a').extra?.reveal, undefined)
+      doAs(u, 'commitChoice', { slot: k, choice: choices[i] })
+    }
+    const points = view('a').extra!.reveal!.points
+    host('continueRound')
+    return points
+  }
+  assert.deepEqual(round([0, 1, 1, 2]), { Pine: 5, Ember: 3 })
+  assert.deepEqual(round([0, 0, 0, 0]), { Pine: 0, Ember: 0 })
+  assert.deepEqual(round([1, 1, 1, 2]), { Pine: 0, Ember: 1 })
+  assert.deepEqual(round([2, 2, 2, 2]), { Pine: 2, Ember: 2 })
+  assert.equal(score(r.s, 'Pine').total, 7)
+  assert.equal(score(r.s, 'Ember').total, 6)
+  host('finish', { confirm: true })
+  assert.deepEqual(r.s.done, [10])
+  host('plan', { games: [10] })
+  ready()
+  host('start')
+  round([0, 1, 2, 1])
+  host('leaveGame', { confirm: true })
+  assert.equal(score(r.s, 'Pine').total, 7)
+  host('plan', { games: [10] })
+  ready()
+  host('start')
+  for (let i = 0; i < 4; i++) round([2, 2, 2, 2])
+  assert.deepEqual(r.s.done, [10])
+  assert.equal(score(r.s, 'Pine').total, 8)
 })

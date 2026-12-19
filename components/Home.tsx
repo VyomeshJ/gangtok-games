@@ -13,7 +13,9 @@ import {
   UsersRound,
   X,
 } from 'lucide-react'
-import { games, validCode } from '@/lib/game'
+import { Picker } from './Picker'
+import { minutes } from '@/lib/collection'
+import { validCode, type Playable } from '@/lib/game'
 import { message, send, SaveError } from '@/lib/client'
 
 export function Names({ pair }: { pair: boolean }) {
@@ -51,28 +53,33 @@ export function Guide({ close }: { close: () => void }) {
         </button>
       </div>
       <p>
-        Allow 40–45 minutes. Gather four people and split into Pine and Ember. Use one phone each or one
-        per pair. Stay connected to the internet.
+        Gather four people. Use one phone each or share one per pair. Everyone plays, including the host.
+        Keep the phones online.
       </p>
+      <div className="line">
+        <strong>1. Pick a game</strong>
+        <p>
+          Choose any of the ten games. You can also make a list, change your mind between games or stop
+          after one.
+        </p>
+      </div>
+      <div className="line">
+        <strong>2. Invite the others</strong>
+        <p>
+          Create a room and share the link, QR code or six-character code. Tap ready on each phone to
+          begin.
+        </p>
+      </div>
+      <div className="line">
+        <strong>3. Play together</strong>
+        <p>
+          Read the short rules before each game. Mysteries and drawing are for all four of you. In team
+          games, Pine and Ember earn points for the final score.
+        </p>
+      </div>
       <p>
-        One of you creates a room and shares the code. Everyone plays, including the host. You can stay
-        seated for all three games.
-      </p>
-      {[
-        'Spot details around you. Pick up to six finds per team.',
-        'Show a close-up from your gallery. Can your partner name it?',
-        'Work together to open three locks and find a souvenir pin.',
-      ].map((text, i) => (
-        <div key={text} className="line">
-          <strong>
-            {i + 1}. {games[i + 1]}
-          </strong>
-          <p>{text}</p>
-        </div>
-      ))}
-      <p>
-        The first two games decide the winning team. The last is for everyone. Play either bonus game
-        afterwards if you like.
+        Want to switch? The host can leave the current game from Settings. Completed games stay on the
+        scoreboard.
       </p>
       <button className="primary" onClick={close}>
         Got it <Check />
@@ -82,7 +89,8 @@ export function Guide({ close }: { close: () => void }) {
 }
 export function Home() {
   const router = useRouter()
-  const [screen, set] = useState<'home' | 'create' | 'join' | 'guide'>('home')
+  const [screen, set] = useState<'home' | 'create' | 'join' | 'guide' | 'pick'>('home')
+  const [lineup, plan] = useState<Playable[]>([])
   const [mode, choose] = useState<2 | 4>(4)
   const [code, edit] = useState('')
   const [error, fail] = useState(''),
@@ -105,7 +113,11 @@ export function Home() {
       return
     }
     wait(true)
-    const data = { mode, names: formNames(new FormData(e.currentTarget)) }
+    const data = {
+      mode,
+      games: lineup.length ? lineup : undefined,
+      names: formNames(new FormData(e.currentTarget)),
+    }
     try {
       const value = JSON.stringify(data)
       if (value !== retry.current?.data) retry.current = { data: value, id: crypto.randomUUID() }
@@ -151,8 +163,24 @@ export function Home() {
             <div className="details">
               <UsersRound size={18} /> 4 players <b /> <Smartphone size={17} /> 2 or 4 phones
             </div>
+            <button className="browse text-button" onClick={() => set('pick')}>
+              Browse all 10 games <ArrowRight />
+            </button>
           </section>
         </>
+      ) : screen === 'pick' ? (
+        <section className="collection-page">
+          <Picker
+            initial={lineup}
+            submit="Continue to room"
+            close={back}
+            save={(list) => {
+              plan(list)
+              set('create')
+              window.scrollTo(0, 0)
+            }}
+          />
+        </section>
       ) : (
         <section className="paper form-card">
           {screen === 'guide' ? (
@@ -181,6 +209,12 @@ export function Home() {
                 </>
               ) : (
                 <>
+                  {!!lineup.length && (
+                    <p className="notice">
+                      {lineup.length} {lineup.length === 1 ? 'game' : 'games'} selected · ~
+                      {minutes(lineup)} min. You can edit your list in the room.
+                    </p>
+                  )}
                   <p>Four players, two teams. How many phones are you using?</p>
                   <div className="grid grid-cols-2 gap-3">
                     {([4, 2] as const).map((n) => (

@@ -10,6 +10,9 @@ import {
   nameOf,
   roles,
   score,
+  savedPoints,
+  gamePoints,
+  type Playable,
   slots,
   team,
   teams,
@@ -18,6 +21,9 @@ import {
   type Team,
   type Slot,
 } from '@/lib/game'
+import { catalogue, items, specials } from '@/lib/collection'
+import { Lineup } from './Picker'
+import { Gallery } from './Relay'
 import type { Props } from './RoomClient'
 
 export function TeamName({ side }: { side: Team }) {
@@ -111,6 +117,7 @@ export function Lobby({ v, act }: Props) {
         {v.mode === 2 ? 'Use one phone per pair.' : 'Everyone joins on their own phone.'}
       </p>
       <Share v={v} />
+      <Lineup v={v} act={act} />
       <Players v={v} />
       {v.mode === 4 && v.me === v.host && count === 4 && (
         <details className="paper">
@@ -192,7 +199,9 @@ export function Ready({ v, act }: Props) {
             : waiting.length
               ? 'Still needed · ' + waiting.join(', ')
               : host
-                ? 'Everyone is ready. You can start.'
+                ? lobby && !v.lineup.length
+                  ? 'Pick a game to begin.'
+                  : 'Everyone is ready. You can start.'
                 : `${deviceName(v, v.host)} will start.`}
         </p>
       </div>
@@ -208,7 +217,7 @@ export function Ready({ v, act }: Props) {
       {host && (
         <button
           className="primary"
-          disabled={!!left || !!waiting.length}
+          disabled={!!left || !!waiting.length || (lobby && !v.lineup.length)}
           onClick={() => act(lobby ? 'begin' : 'start')}
         >
           {lobby ? 'Begin session' : 'Start game'} <ArrowRight />
@@ -237,12 +246,13 @@ export function Manage({ v, act }: Props) {
                 className="danger"
                 onClick={() =>
                   confirm(
-                    `Restart ${games[v.game]}? Its scores and progress will be cleared. Other games stay as they are.`,
+                    `Restart ${games[v.game]}? This attempt will start over. Only a completed replay replaces a saved score.`,
                   ) && act('restart', { confirm: true })
                 }
               >
                 Restart this game
               </button>
+              {v.paused === null && v.phase !== 'result' && <LeaveGame v={v} act={act} />}
             </>
           )}
           {!!others.length && (
@@ -300,6 +310,22 @@ export function Manage({ v, act }: Props) {
     </>
   )
 }
+export function LeaveGame({ v, act }: Props) {
+  return (
+    <button
+      className="text-button"
+      onClick={() =>
+        confirm(
+          'Leave ' +
+            games[v.game] +
+            ' and pick another game? Progress in this attempt will be lost. Completed scores stay saved.',
+        ) && act('leaveGame', { confirm: true })
+      }
+    >
+      Leave game & choose another
+    </button>
+  )
+}
 const rules = [
   [],
   [
@@ -329,14 +355,44 @@ const rules = [
     'Act out a film title or everyday action while seated. Only your teammate guesses aloud. The other team keeps time and scores.',
     'Keep the prompt private. Sharing a phone? Pass to the actor, look away, then hide the prompt before passing back. For example, pretend to open an umbrella in the rain.',
     'Stay silent. No mouthing, spelling letters, pointing at text or props. Fingers can show word count. Multiple guesses and one free skip are allowed. The 45-second clock keeps running.',
-    'The referee records 2 for a correct guess in time or 0 for a miss. After eight turns, each pair can have up to 8 bonus points.',
+    'The referee records 2 for a correct guess in time or 0 for a miss. After eight turns, each pair can have up to 8 points.',
   ],
   [
     'About 8 min · 8 rounds',
     'Both pairs play at once. Choose the answer you think your teammate will choose. Stay silent, with no signals or peeking.',
     'For example, on a rainy afternoon would you pick a book, a nap or a movie? Two naps earn your team a point.',
     'Lock one choice each. You cannot edit it. Sharing a phone? Answer privately and pass it on the neutral screen. All four choices appear together.',
-    'No countdown. The host continues after you’ve seen the result. A match earns 1 for the pair, otherwise 0. Both teams can score. Maximum 8 bonus points each.',
+    'No countdown. The host continues after you’ve seen the result. A match earns 1 for the pair, otherwise 0. Both teams can score. Maximum 8 points each.',
+  ],
+  [
+    'About 8 min · Four mysteries',
+    'Each of you has one piece of evidence. Read it aloud, then compare all four clues to narrow five names down to one.',
+    'For example, if the visitor came on foot, cross out anyone driving. Discuss the answer, then the lead detective taps your choice.',
+    'A new detective leads each case. No timer or points. Get a hint or try again as often as you like. Solve all four together.',
+  ],
+  [
+    'About 5 min · One shared map',
+    'Find four stops on a little map. The first clue is a riddle. For the others, start at the landmark the clue names and count squares.',
+    'Talk it through together. Each player taps one stop, collecting a letter. Unscramble the four letters to discover where the trail ends.',
+    'For example, one square right of a tent is its next neighbour. No timer or points. Ask for a hint or try again at any time.',
+  ],
+  [
+    'About 4 min · Four rounds',
+    'Study the open suitcase for 12 seconds. Try splitting the rows with your teammate. No screenshots or notes.',
+    'One thing disappears and the rest move around. Discuss it quietly. The named teammate locks your answer. Both pairs reveal together.',
+    'Each correct pair gets 1 point. Take turns choosing. For example, if the camera is gone, tap Camera. The last two suitcases hold an extra item.',
+  ],
+  [
+    'About 8 min · Four picture stories',
+    'Everyone gets a funny phrase. Draw it with a finger. Stick figures are perfect. Leave out letters and numbers.',
+    'Next, you get someone else’s sketch. Write a short guess. Draw the next guess, then give one last sketch a caption. A “sleepy apple” might turn into a “snoring tomato”.',
+    'Keep your screen private and pass only when asked. After four steps, flip through all four stories together. No timer or points.',
+  ],
+  [
+    'About 5 min · Four café orders',
+    'Pick a dish in secret. Each special earns 3 points if just one person orders it. The second dish earns 2 each for one or two customers. Tea always earns 1.',
+    'If too many people order a dish, everyone who chose it gets 0. Two people order momos? Neither scores. Two order noodles? Both earn 2.',
+    'Keep your choice quiet, even from your teammate. Both teammates’ points count. Try reading the room as the menu changes.',
   ],
 ]
 export function Rules({ v }: { v: View }) {
@@ -356,83 +412,100 @@ export function Rules({ v }: { v: View }) {
     </>
   )
 }
-export function ScoreStrip({
-  v,
-  field,
-}: {
-  v: View
-  field?: 'hunt' | 'core' | 'total' | 'wave' | 'cinema'
-}) {
-  const part = field ?? (v.game === 4 ? 'cinema' : v.game === 5 ? 'wave' : 'core')
+export function ScoreStrip({ v }: { v: View }) {
   return (
     <div className="score-strip">
       {teams.map((t) => (
         <div key={t}>
           <TeamName side={t} />
-          <b>{score(v, t)[part]}</b>
+          <b>{v.game ? gamePoints(v, v.game, t) : 0}</b>
         </div>
       ))}
     </div>
   )
 }
 function Leaderboard({ v }: { v: View }) {
-  const a = score(v, 'Pine'),
-    b = score(v, 'Ember')
+  const played = v.done.filter((g): g is Playable => !!g)
+  const scored = played.filter((g) => catalogue[g].kind === 'Teams')
+  const bothOriginal = scored.includes(1) && scored.includes(2)
+  const core: Playable[] = bothOriginal ? scored.filter((g) => g === 1 || g === 2) : []
+  const others = scored.filter((g) => !core.includes(g))
+  const original = (t: Team) => savedPoints(v, 1, t) + savedPoints(v, 2, t)
+  const row = (g: Playable) => (
+    <tr key={g}>
+      <td>{games[g]}</td>
+      {teams.map((t) => (
+        <td key={t}>{savedPoints(v, g, t)}</td>
+      ))}
+    </tr>
+  )
+  const shared = played.filter((g) => catalogue[g].kind !== 'Teams')
+  const a = score(v, 'Pine').total,
+    b = score(v, 'Ember').total
+  const final = v.phase === 'finish'
   return (
     <section className="paper stack">
-      <span className="eyebrow">Core leaderboard</span>
-      <h2 className="flex gap-2 items-center">
-        <Trophy />
-        {a.core === b.core ? 'Shared win!' : a.core > b.core ? 'Pine wins!' : 'Ember wins!'}
-      </h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Game</th>
-            {teams.map((t) => (
-              <th key={t}>{t}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>Hunt</td>
-            <td>{a.hunt}</td>
-            <td>{b.hunt}</td>
-          </tr>
-          <tr>
-            <td>Zoom</td>
-            <td>{a.zoom}</td>
-            <td>{b.zoom}</td>
-          </tr>
-          <tr className="total">
-            <td>Core total</td>
-            <td>{a.core}</td>
-            <td>{b.core}</td>
-          </tr>
-          {v.done.includes(4) && (
-            <tr>
-              <td>Silent Cinema</td>
-              <td>+{a.cinema}</td>
-              <td>+{b.cinema}</td>
-            </tr>
+      <span className="eyebrow">
+        {played.length} {played.length === 1 ? 'game' : 'games'} completed
+      </span>
+      {scored.length > 0 && (
+        <>
+          <h2 className="flex gap-2 items-center">
+            <Trophy />
+            {a === b
+              ? 'Shared win!'
+              : (a > b ? 'Pine' : 'Ember') + (final || !v.lineup.length ? ' wins!' : ' leads')}
+          </h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Game</th>
+                {teams.map((t) => (
+                  <th key={t}>{t}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {core.map(row)}
+              {bothOriginal && (
+                <tr className="total">
+                  <td>Core total</td>
+                  {teams.map((t) => (
+                    <td key={t}>{original(t)}</td>
+                  ))}
+                </tr>
+              )}
+              {others.map(row)}
+              {!!others.length && (
+                <tr className="total">
+                  <td>{bothOriginal ? 'Including bonuses' : 'Total'}</td>
+                  <td>{a}</td>
+                  <td>{b}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+          {bothOriginal && !!others.length && (
+            <small>
+              Hunt + Zoom ·{' '}
+              {original('Pine') === original('Ember')
+                ? 'Shared win'
+                : (original('Pine') > original('Ember') ? 'Pine' : 'Ember') + ' wins'}
+            </small>
           )}
-          {v.done.includes(5) && (
-            <tr>
-              <td>Wavelength</td>
-              <td>+{a.wave}</td>
-              <td>+{b.wave}</td>
-            </tr>
-          )}
-          {(v.done.includes(4) || v.done.includes(5)) && (
-            <tr className="total">
-              <td>Including bonuses</td>
-              <td>{a.total}</td>
-              <td>{b.total}</td>
-            </tr>
-          )}
-        </tbody>
-      </table>
+        </>
+      )}
+      {!!shared.length && (
+        <div>
+          <h3>Played together</h3>
+          {shared.map((g) => (
+            <div key={g} className="flex gap-2 mt-2 items-center">
+              <Check size={18} />
+              {games[g]}
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   )
 }
@@ -443,7 +516,7 @@ export function Results({ v, act }: Props) {
       {v.game === 1 ? (
         <section className="paper stack">
           <h2>Hunt complete</h2>
-          <ScoreStrip v={v} field="hunt" />
+          <ScoreStrip v={v} />
           {teams.map((t) => (
             <p key={t}>
               {t} · {v.lists?.[t].filter((f) => !f.rejected).length} valid finds · +{score(v, t).hunt}{' '}
@@ -462,12 +535,24 @@ export function Results({ v, act }: Props) {
                 note.
               </p>
               <strong>“One Gangtok photo, all four of you this time.”</strong>
-              <p>Your core scores stay the same.</p>
             </section>
           )}
-          <Leaderboard v={v} />
         </>
       )}
+      {v.game === 6 && v.phase === 'result' && (
+        <div className="notice">
+          <h2>Four cases closed!</h2>
+          <p>Each of you led an investigation. The café can reopen.</p>
+        </div>
+      )}
+      {v.game === 7 && v.phase === 'result' && (
+        <div className="notice">
+          <h2>Trail complete!</h2>
+          <p>You found all four stamps and decoded {v.extra?.clue}.</p>
+        </div>
+      )}
+      {v.game === 9 && v.extra?.album && <Gallery v={v} album={v.extra.album} />}
+      {v.done.length > 0 && <Leaderboard v={v} />}
       {(v.game === 2 || v.game === 4) && (
         <details className="paper">
           <summary>All eight turns</summary>
@@ -480,6 +565,29 @@ export function Results({ v, act }: Props) {
               {r.log.map((l, j) => (
                 <small key={j}>{l}</small>
               ))}
+            </div>
+          ))}
+        </details>
+      )}
+      {v.extra?.rounds && (
+        <details className="paper">
+          <summary>All four rounds</summary>
+          {v.extra.rounds.map(({ points, missing, picks }, i) => (
+            <div className="line" key={i}>
+              <b>
+                Round {i + 1}
+                {missing !== undefined ? ' · Missing ' + items[missing] : ''}
+              </b>
+              <p>
+                Pine +{points.Pine} · Ember +{points.Ember}
+              </p>
+              {slots
+                .filter((k) => picks[k] !== undefined)
+                .map((k) => (
+                  <small key={k}>
+                    {nameOf(v, k)} · {v.game === 8 ? items[picks[k]!] : specials[i][picks[k]!]}
+                  </small>
+                ))}
             </div>
           ))}
         </details>
@@ -499,56 +607,45 @@ export function Results({ v, act }: Props) {
         <>
           <p>Thanks for playing together!</p>
           {host && (
-            <button
-              className="primary"
-              onClick={() =>
-                confirm('Clear all results and return to the lobby with the same players?') &&
-                act('fresh', { confirm: true })
-              }
-            >
-              New session · Same players
-            </button>
+            <>
+              <Lineup v={v} act={act} />
+              <button
+                className="secondary"
+                onClick={() =>
+                  confirm('Clear all results and return to the lobby with the same players?') &&
+                  act('fresh', { confirm: true })
+                }
+              >
+                New session · Same players
+              </button>
+            </>
           )}
-          <Link href="/" className="secondary">
+          <Link href="/" className="text-button">
             Back to home
           </Link>
         </>
-      ) : !host ? (
-        <p className="notice">Waiting for {deviceName(v, v.host)} to continue.</p>
-      ) : v.game < 3 ? (
-        <button className="primary" onClick={() => act('next')}>
-          Next · {games[v.game + 1]}
-          <ArrowRight />
-        </button>
       ) : (
         <>
-          {([4, 5] as const)
-            .filter((g) => !v.done.includes(g) && !v.omitted.includes(g))
-            .map((game) => (
-              <section className="paper stack" key={game}>
-                <span className="eyebrow">Optional · {game === 4 ? '10' : '8'} min</span>
-                <h3>{games[game]}</h3>
-                <p>
-                  {game === 4 ? 'Act out films or everyday actions.' : 'Predict your teammate’s choice.'}
-                </p>
-                <div className="row">
-                  <button className="primary grow" onClick={() => act('bonus', { game })}>
-                    Play {games[game]}
-                  </button>
-                  <button className="text-button" onClick={() => act('skipGame', { game })}>
-                    Skip
-                  </button>
-                </div>
-              </section>
-            ))}
-          <button
-            className="secondary"
-            onClick={() =>
-              confirm('Finish this session and show final scores?') && act('finish', { confirm: true })
-            }
-          >
-            Finish
-          </button>
+          {host && !!v.lineup.length && (
+            <button className="primary" onClick={() => act('next')}>
+              Next · {games[v.lineup[0]]}
+              <ArrowRight />
+            </button>
+          )}
+          <Lineup v={v} act={act} />
+          {host ? (
+            <button
+              className="secondary"
+              onClick={() =>
+                confirm('Finish this session and show final results?') &&
+                act('finish', { confirm: true })
+              }
+            >
+              Finish
+            </button>
+          ) : (
+            <p className="notice">Waiting for {deviceName(v, v.host)} to continue.</p>
+          )}
         </>
       )}
     </>
